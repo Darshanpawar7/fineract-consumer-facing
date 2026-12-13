@@ -385,6 +385,27 @@ class LoansQueryServiceImplTest {
     }
 
     @Test
+    void getLoanDoesNotTakeNextDueFromDisbursement() {
+        Jwt jwt = jwt();
+        GetLoansLoanIdRepaymentSchedule schedule = new GetLoansLoanIdRepaymentSchedule().periods(List.of(
+                new GetLoansLoanIdRepaymentPeriod().dueDate(LocalDate.of(2026, 1, 1))
+                        .totalDueForPeriod(BigDecimal.ZERO),
+                new GetLoansLoanIdRepaymentPeriod().period(1).dueDate(LocalDate.of(2026, 2, 1))
+                        .complete(true).totalDueForPeriod(new BigDecimal("100.00")),
+                new GetLoansLoanIdRepaymentPeriod().dueDate(LocalDate.of(2026, 2, 15))
+                        .totalDueForPeriod(BigDecimal.ZERO),
+                new GetLoansLoanIdRepaymentPeriod().period(2).dueDate(LocalDate.of(2026, 3, 1))
+                        .complete(false).totalDueForPeriod(new BigDecimal("151.00"))));
+        when(fineractClient.getLoanWithScheduleAndTransactions(LOAN_ID))
+                .thenReturn(new GetLoansLoanIdResponse().id(LOAN_ID).repaymentSchedule(schedule));
+
+        LoanAccountQueryData result = service.getLoan(jwt, LOAN_ID);
+
+        assertThat(result.getNextDueDate()).isEqualTo(LocalDate.of(2026, 3, 1));
+        assertThat(result.getNextDueAmount()).isEqualByComparingTo("151.00");
+    }
+
+    @Test
     void getLoanTranslatesFineractNotFound() {
         Jwt jwt = jwt();
         when(fineractClient.getLoanWithScheduleAndTransactions(LOAN_ID))

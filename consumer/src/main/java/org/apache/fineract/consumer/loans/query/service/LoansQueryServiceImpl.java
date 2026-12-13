@@ -309,7 +309,9 @@ public class LoansQueryServiceImpl implements LoansQueryService {
         if (schedule == null || schedule.getPeriods() == null) {
             return null;
         }
+        // Disbursements are periods too: they have a due date, but no number and no complete flag.
         return schedule.getPeriods().stream()
+                .filter(period -> period.getPeriod() != null)
                 .filter(period -> period.getDueDate() != null)
                 .filter(period -> !Boolean.TRUE.equals(period.getComplete()))
                 .findFirst()

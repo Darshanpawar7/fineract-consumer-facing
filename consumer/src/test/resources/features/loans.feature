@@ -28,6 +28,10 @@ Feature: Consumer loan reads
     When I get my seeded loan account
     Then my loan account details are returned
 
+  Scenario: The next due payment of a disbursed loan is its first installment
+    When I get my seeded loan account
+    Then the next due payment is the first installment
+
   Scenario: Listing loans without a session is rejected
     When I list loan accounts without a session
     Then the loan request is rejected as unauthorized
