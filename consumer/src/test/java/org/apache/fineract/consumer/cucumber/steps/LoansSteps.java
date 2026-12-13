@@ -28,6 +28,8 @@ import io.cucumber.java.en.When;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -37,6 +39,8 @@ import org.apache.fineract.consumer.client.api.LoansQueryControllerApi;
 import org.apache.fineract.consumer.client.model.LoanAccountListItemQueryData;
 import org.apache.fineract.consumer.client.model.LoanAccountQueryData;
 import org.apache.fineract.consumer.client.model.LoanApplicationCommandData;
+import org.apache.fineract.consumer.client.model.LoanTransactionQueryData;
+import org.apache.fineract.consumer.client.model.LoanTransactionQueryResponse;
 import org.apache.fineract.consumer.client.model.SubmitLoanApplicationCommandRequest;
 import org.apache.fineract.consumer.cucumber.helpers.ConsumerApiClientFactory;
 import org.apache.fineract.consumer.cucumber.helpers.FineractSeeder;
@@ -55,6 +59,8 @@ public class LoansSteps {
     private static final LocalDate FIXED_LOCAL_DATE = LocalDate.parse(FineractSeeder.FIXED_DATE,
             DateTimeFormatter.ofPattern(FineractSeeder.DATE_FORMAT, Locale.ENGLISH));
     private static final ObjectMapper JSON = JsonMapper.builder().build();
+    private static final BigDecimal REPAYMENT_AMOUNT = new BigDecimal("1000");
+    private static final int SMALL_PAGE_SIZE = 2;
 
     private final RegistrationHelper registrationHelper = new RegistrationHelper();
     private final FineractSeeder fineractSeeder = new FineractSeeder();
@@ -69,6 +75,8 @@ public class LoansSteps {
     private LoanAccountQueryData accountResult;
     private LoanApplicationCommandData firstSubmission;
     private LoanApplicationCommandData secondSubmission;
+    private List<LoanTransactionQueryData> pagedTransactions;
+    private long transactionCount;
     private int loanCountBeforeSubmit;
     private int errorStatus;
     private FeignException lastError;
@@ -102,6 +110,44 @@ public class LoansSteps {
         assertThat(accountResult).isNotNull();
         assertThat(accountResult.getId()).isEqualTo(user.loanAccountId());
         assertThat(accountResult.getTotalOutstanding()).isNotNull();
+    }
+
+    @Given("my loan account has repayments, the earliest of them booked last")
+    public void loanAccountHasRepayments() {
+        List.of(FIXED_LOCAL_DATE.plusMonths(1), FIXED_LOCAL_DATE.plusMonths(2), FIXED_LOCAL_DATE.plusDays(14))
+                .forEach(date -> fineractSeeder.repayLoan(user.loanAccountId(), REPAYMENT_AMOUNT, date));
+    }
+
+    @When("I page through my loan account transactions")
+    public void pageThroughLoanTransactions() {
+        pagedTransactions = new ArrayList<>();
+        LoanTransactionQueryResponse response;
+        int page = 0;
+        do {
+            response = loansApi.listLoanTransactions(user.loanAccountId(), page, SMALL_PAGE_SIZE, null, null, null);
+            pagedTransactions.addAll(response.getContent());
+            page++;
+        } while (page < response.getTotalPages());
+        transactionCount = response.getTotalElements();
+    }
+
+    @Then("every transaction is listed once, newest first")
+    public void transactionsAreListedNewestFirst() {
+        Comparator<LoanTransactionQueryData> oldestFirst = Comparator
+                .comparing(LoanTransactionQueryData::getDate)
+                .thenComparing(LoanTransactionQueryData::getId);
+        assertThat(pagedTransactions)
+                .hasSizeGreaterThan(SMALL_PAGE_SIZE)
+                .hasSize(Math.toIntExact(transactionCount))
+                .isSortedAccordingTo(oldestFirst.reversed())
+                .extracting(LoanTransactionQueryData::getId).doesNotHaveDuplicates();
+    }
+
+    @Then("a date range lists them in the same order")
+    public void dateRangeListsTransactionsInTheSameOrder() {
+        assertThat(loansApi.listLoanTransactions(
+                user.loanAccountId(), null, null, null, FIXED_LOCAL_DATE, null).getContent())
+                .isEqualTo(pagedTransactions);
     }
 
     @When("I list loan accounts without a session")
