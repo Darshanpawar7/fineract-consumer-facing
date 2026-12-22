@@ -41,7 +41,7 @@ Because the session lives in cookies, a page reload does not lose it, but the in
 |Device mismatch: clear the session signal and redirect to `/login` (see xref:device-fingerprint[Device Fingerprint])
 
 |401 with no BFF error code
-|Treated as an expired access token: call `auth.refresh()`, then retry the original request once. If the retry fails 401 or 403, clear the session and redirect to `/login`; a 429 on retry shows the rate-limited toast
+|Treated as an expired access token: call `auth.refresh()`, then retry the original request once. If the refresh fails 401 or 403, or the retry gets another 401 with no code, clear the session and redirect to `/login`; any other error of the refresh or the retry is handled like the error of a first attempt
 
 |401 carrying a BFF error code
 |Not a session problem (for example an invalid step-up token); shown as a translated toast like any other error

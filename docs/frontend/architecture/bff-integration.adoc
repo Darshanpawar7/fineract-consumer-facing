@@ -55,7 +55,7 @@ Interceptors run in registration order on the way out and reverse order on the w
 |Device mismatch: record an `API_FAILURE` audit event, clear the session, navigate to `/login`.
 
 |`401` without a `ConsumerApiError` code (an expired access token, not a policy denial)
-|Call `AuthService.refresh()` and transparently retry the original request once. If the retry still fails with `401`/`403`, clear the session and navigate to `/login`; a `429` on retry shows the rate-limit toast.
+|Call `AuthService.refresh()` and transparently retry the original request once. If the refresh fails with `401`/`403`, or the retry gets another `401` without a code, clear the session and navigate to `/login`; any other error of the refresh or the retry follows the other rows of this table.
 
 |`429`
 |Record `API_FAILURE` and show the translated rate-limited toast.

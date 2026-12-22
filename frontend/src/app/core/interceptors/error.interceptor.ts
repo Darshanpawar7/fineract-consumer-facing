@@ -20,7 +20,7 @@
 import { HttpErrorResponse, HttpInterceptorFn } from '@angular/common/http';
 import { inject } from '@angular/core';
 import { Router } from '@angular/router';
-import { catchError, switchMap, throwError } from 'rxjs';
+import { Observable, catchError, switchMap, throwError } from 'rxjs';
 import { ConsumerApiError } from '../../api/consumer-api-error';
 import { OVERLAY, OverlayAdapter } from '../adapters';
 import { AUDIT_EVENTS_PATH, AuditService } from '../audit/audit.service';
@@ -42,6 +42,36 @@ export const errorInterceptor: HttpInterceptorFn = (req, next) => {
   const router = inject(Router);
   const i18n = inject(I18nService);
 
+  const endSession = (error: HttpErrorResponse): Observable<never> => {
+    recordApiFailure(audit, req.url, error.status);
+    auth.clearSession();
+    router.navigate(['/login']);
+    return throwError(() => error);
+  };
+
+  const reportFailure = (error: HttpErrorResponse): Observable<never> => {
+    const code = errorCode(error);
+    if (error.status === 403 && code === DEVICE_MISMATCH_CODE) {
+      return endSession(error);
+    }
+    recordApiFailure(audit, req.url, error.status);
+    if (error.status === 429) {
+      showToast(toast, i18n, i18n.translate(RATE_LIMITED_KEY));
+    } else if (!code || !req.context.get(QUIET_ERROR_CODES).includes(code)) {
+      notify(toast, i18n, error);
+    }
+    return throwError(() => error);
+  };
+
+  // An answer to the retried request is an ordinary answer: a refused one-time code must not sign
+  // the customer out just because the access token had to be refreshed first.
+  const retry = () =>
+    next(req).pipe(
+      catchError((error: HttpErrorResponse) =>
+        isExpiredSession(error) ? endSession(error) : reportFailure(error),
+      ),
+    );
+
   return next(req).pipe(
     catchError((error: HttpErrorResponse) => {
       if (req.url.includes(AUDIT_EVENTS_PATH)) {
@@ -52,50 +82,30 @@ export const errorInterceptor: HttpInterceptorFn = (req, next) => {
         return throwError(() => error);
       }
 
-      if (
-        error.status === 403 &&
-        (error.error as ConsumerApiError | null)?.code === DEVICE_MISMATCH_CODE
-      ) {
-        recordApiFailure(audit, req.url, error.status);
-        auth.clearSession();
-        router.navigate(['/login']);
-        return throwError(() => error);
+      if (!isExpiredSession(error)) {
+        return reportFailure(error);
       }
 
-      const hasApiErrorCode = Boolean((error.error as ConsumerApiError | null)?.code);
-      if (error.status === 401 && !hasApiErrorCode) {
-        return auth.refresh().pipe(
-          switchMap(() => next(req)),
-          catchError((retryError: HttpErrorResponse) => {
-            recordApiFailure(audit, req.url, error.status);
-            if (retryError.status === 401 || retryError.status === 403) {
-              auth.clearSession();
-              router.navigate(['/login']);
-              return throwError(() => error);
-            }
-            if (retryError.status === 429) {
-              showToast(toast, i18n, i18n.translate(RATE_LIMITED_KEY));
-            }
-            return throwError(() => retryError);
-          }),
-        );
-      }
-
-      if (error.status === 429) {
-        recordApiFailure(audit, req.url, error.status);
-        showToast(toast, i18n, i18n.translate(RATE_LIMITED_KEY));
-        return throwError(() => error);
-      }
-
-      recordApiFailure(audit, req.url, error.status);
-      const code = (error.error as ConsumerApiError | null)?.code;
-      if (!code || !req.context.get(QUIET_ERROR_CODES).includes(code)) {
-        notify(toast, i18n, error);
-      }
-      return throwError(() => error);
+      return auth.refresh().pipe(
+        catchError((refreshError: HttpErrorResponse) =>
+          refreshError.status === 401 || refreshError.status === 403
+            ? endSession(error)
+            : reportFailure(refreshError),
+        ),
+        switchMap(retry),
+      );
     }),
   );
 };
+
+function errorCode(error: HttpErrorResponse): string | undefined {
+  return (error.error as ConsumerApiError | null)?.code;
+}
+
+/** A dead access token is answered with a bare 401. A 401 with a code is a business denial. */
+function isExpiredSession(error: HttpErrorResponse): boolean {
+  return error.status === 401 && !errorCode(error);
+}
 
 function recordApiFailure(audit: AuditService, url: string, status: number): void {
   audit.record('API_FAILURE', buildDetails({ endpoint: endpointTemplate(url), status }));

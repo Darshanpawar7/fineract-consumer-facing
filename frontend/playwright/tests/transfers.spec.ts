@@ -153,3 +153,45 @@ test('wrong OTP: surfaces the ConsumerApiError snackbar and stays on the OTP ste
   await expect(page.getByText('Invalid verification code')).toBeVisible();
   await expect(otpField).toBeVisible();
 });
+
+test('wrong OTP after the access token expired: stays signed in on the OTP step', async ({
+  page,
+}) => {
+  await mockResumedSession(page);
+  await mockAccountData(page);
+  await page.route('**/api/v1/transfers/initiate', route =>
+    route.fulfill({
+      status: 200,
+      contentType: JSON_CONTENT_TYPE,
+      body: JSON.stringify({ stepUpToken: 'tok', sentTo: 'a***@example.com' }),
+    }),
+  );
+  let attempts = 0;
+  await page.route('**/api/v1/transfers/confirm', route => {
+    attempts += 1;
+    // An expired access token is a 401 without a body; the retry gets the BFF's real answer.
+    return attempts === 1
+      ? route.fulfill({ status: 401 })
+      : route.fulfill({
+          status: 401,
+          contentType: JSON_CONTENT_TYPE,
+          body: JSON.stringify({
+            code: 'error.msg.consumer.transfers.command.stepup.invalid',
+            defaultMessage: 'step-up verification failed',
+          }),
+        });
+  });
+
+  await page.goto('/transfers/new');
+  await fillTransferForm(page);
+
+  const otpField = page.locator('ion-input[formControlName="otp"] input');
+  await expect(otpField).toBeVisible();
+  await otpField.fill('WRONG1');
+  await page.getByRole('button', { name: 'Verify' }).click();
+
+  await expect(page.getByText('That verification code is invalid or has expired.')).toBeVisible();
+  await expect(otpField).toBeVisible();
+  await expect(page).toHaveURL(/\/transfers\/new$/);
+  expect(attempts).toBe(2);
+});
