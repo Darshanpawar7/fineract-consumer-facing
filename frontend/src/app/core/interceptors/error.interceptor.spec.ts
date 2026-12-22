@@ -28,7 +28,7 @@ import {
 } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { provideRouter, Router } from '@angular/router';
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
 import { ConsumerApiError } from '../../api/consumer-api-error';
 import { OVERLAY } from '../adapters';
 import { AuthService } from '../auth/auth.service';
@@ -133,6 +133,83 @@ describe('errorInterceptor', () => {
     expect(refresh).toHaveBeenCalledTimes(1);
     controller.expectOne('/api/v1/savings').flush([{ id: 1 }]);
     expect(result).toEqual([{ id: 1 }]);
+  });
+
+  describe('after a session 401', () => {
+    const url = '/api/v1/transfers/confirm';
+
+    function postWithExpiredToken(): { error?: unknown } {
+      const outcome: { error?: unknown } = {};
+      http.post(url, {}).subscribe({ error: (error: unknown) => (outcome.error = error) });
+      controller.expectOne(url).flush(null, { status: 401, statusText: 'Unauthorized' });
+      return outcome;
+    }
+
+    it('keeps the session and shows the reason when the retry is a business 401', () => {
+      const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+      const envelope: ConsumerApiError = {
+        code: 'error.msg.consumer.transfers.command.stepup.invalid',
+        defaultMessage: 'step-up verification failed',
+      };
+      const outcome = postWithExpiredToken();
+
+      controller.expectOne(url).flush(envelope, { status: 401, statusText: 'Unauthorized' });
+
+      expect(clearSession).not.toHaveBeenCalled();
+      expect(navigate).not.toHaveBeenCalled();
+      expect((outcome.error as HttpErrorResponse).error).toEqual(envelope);
+      expect(toast).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ message: envelope.defaultMessage }),
+      );
+    });
+
+    it('shows any other error of the retry like the error of a first attempt', () => {
+      const envelope: ConsumerApiError = {
+        code: 'error.msg.consumer.transfers.command.upstream.unavailable',
+        defaultMessage: 'Transfers are unavailable.',
+      };
+      const outcome = postWithExpiredToken();
+
+      controller.expectOne(url).flush(envelope, { status: 503, statusText: 'Service Unavailable' });
+
+      expect(clearSession).not.toHaveBeenCalled();
+      expect((outcome.error as HttpErrorResponse).status).toBe(503);
+      expect(toast).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ message: envelope.defaultMessage }),
+      );
+    });
+
+    it('signs out when the retry is another 401 with an empty body', () => {
+      const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+      postWithExpiredToken();
+
+      controller.expectOne(url).flush(null, { status: 401, statusText: 'Unauthorized' });
+
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(clearSession).toHaveBeenCalledTimes(1);
+      expect(navigate).toHaveBeenCalledWith(['/login']);
+      expect(toast).not.toHaveBeenCalled();
+    });
+
+    it('signs out without a retry when the refresh is refused', () => {
+      const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+      refresh.mockReturnValueOnce(
+        throwError(
+          () =>
+            new HttpErrorResponse({
+              status: 401,
+              error: { code: 'error.msg.consumer.auth.refresh.token.invalid' },
+            }),
+        ),
+      );
+
+      postWithExpiredToken();
+
+      controller.expectNone(url);
+      expect(clearSession).toHaveBeenCalledTimes(1);
+      expect(navigate).toHaveBeenCalledWith(['/login']);
+      expect(toast).not.toHaveBeenCalled();
+    });
   });
 
   describe('QUIET_ERROR_CODES', () => {
